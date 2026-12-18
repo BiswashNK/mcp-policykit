@@ -1,0 +1,61 @@
+# Example policy for examples/demo_server.py
+# Validate:  mcp-policykit check examples/policy.yaml
+# Dry-run:   mcp-policykit explain examples/policy.yaml -r analyst -t run_sql -a '{"sql": "DROP TABLE users"}'
+version: 1
+mode: enforce            # or "monitor": log would-be denials without blocking (safe rollout)
+default_role: viewer
+
+roles:
+  viewer:
+    description: Read customer records only; never sees raw PII
+    allow: ["get_customer"]
+    redact: true
+    rate_limit: { calls: 30, per_seconds: 60 }
+
+  analyst:
+    description: Read records and run read-only SQL
+    allow: ["get_*", "run_sql"]
+    redact: true
+    rate_limit: { calls: 120, per_seconds: 60 }
+
+  support:
+    description: Can refund small amounts, cannot delete
+    allow: ["get_*", "issue_refund"]
+    deny: ["delete_*"]
+    redact: true
+
+  admin:
+    description: Everything, unredacted; still audited
+    allow: ["*"]
+    redact: false
+
+rules:
+  - tool: run_sql
+    arg: sql
+    deny_pattern: '(?i)\b(insert|update|delete|drop|alter|truncate|grant|create)\b'
+    message: Only read-only SQL (SELECT) is allowed
+  - tool: run_sql
+    arg: limit
+    max: 1000
+    message: Queries are capped at 1000 rows
+  - tool: issue_refund
+    arg: amount
+    roles: [support]
+    max: 250
+    message: Support can refund at most $250; escalate larger refunds to an admin
+  - tool: "*"
+    arg: customer_id
+    allow_pattern: 'C-\d{4}'
+    message: customer_id must look like C-1234
+
+redaction:
+  detectors: [email, phone, ssn, credit_card, ipv4]
+  custom:
+    - name: api_key
+      pattern: 'sk-[A-Za-z0-9]{20,}'
+  replacement: "[REDACTED:{type}]"
+
+audit:
+  path: ./audit.jsonl
+  include_arguments: true   # arguments are redacted before they are written
+  include_results: false
